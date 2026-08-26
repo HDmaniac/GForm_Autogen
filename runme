@@ -1,0 +1,120 @@
+const TEMPLATE_ID = 'PLACE URL ID HERE'; // ← replace with your first template ID
+const TEMPLATE_ID_2 = 'PLACE URL ID HERE'; // ← replace with your second template ID
+const DEST_FOLDER_ID = 'PLACE URL ID HERE'; // ← replace with folder ID location (check URL)
+
+// Optional: map sheet headers to template placeholders if different.
+const columnMappings = {
+  // 'SheetHeader': 'PlaceholderName'
+};
+
+function onInstall(e){
+  // No runtime work here.
+}
+
+function onFormSubmit(e) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss.getSheetByName('Form Responses 1') || ss.getActiveSheet();
+    const row = (e && e.range) ? e.range.getRow() : sheet.getLastRow();
+    if (row === 1) return;
+
+    const headers = sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];
+    const rowValues = sheet.getRange(row,1,1,headers.length).getValues()[0];
+    const data = {};
+    headers.forEach((h,i) => data[h] = rowValues[i]);
+
+    const folder = DriveApp.getFolderById(DEST_FOLDER_ID);
+
+    // Base name from "Your Full Name"
+    const rawName = (data['Your Full Name'] || '').toString().trim();
+    const safeName = rawName.length ? rawName : 'Client';
+    const copyBase = safeName; // we'll append suffixes per template
+
+    // Fill first template (uses _SEPA suffix)
+    const copyName1 = copyBase + '_SEPA';
+    const res1 = fillTemplateNoPdf(TEMPLATE_ID, folder, data, copyName1);
+
+    // Fill second template (uses _Contract_PSI suffix)
+    const copyName2 = copyBase + '_Contract_PSI';
+    const res2 = fillTemplateNoPdf(TEMPLATE_ID_2, folder, data, copyName2);
+
+    // Prepare values to write back
+    const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
+    const writeValues = {
+      'SEPA_URL': res1.docUrl,
+      'CONTRATO_URL': res2.docUrl,
+      'ReadyForSignature': 'TRUE',
+      'AutoSentTimestamp': timestamp,
+      'ScriptError': ''
+    };
+
+    // Ensure result columns exist; append if missing
+    const resultHeaders = ['SEPA_URL','CONTRATO_URL','ReadyForSignature','AutoSentTimestamp','ScriptError'];
+    let lastCol = sheet.getLastColumn();
+    const existing = sheet.getRange(1,1,1,lastCol).getValues()[0];
+    resultHeaders.forEach(rh => {
+      if (existing.indexOf(rh) === -1) {
+        lastCol++;
+        sheet.getRange(1, lastCol).setValue(rh);
+      }
+    });
+
+    // Write into the row
+    const updatedHeaders = sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];
+    resultHeaders.forEach(rh => {
+      const colIndex = updatedHeaders.indexOf(rh);
+      if (colIndex > -1) {
+        sheet.getRange(row, colIndex + 1).setValue(writeValues[rh] || '');
+      }
+    });
+
+  } catch (err) {
+    try {
+      const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Form Responses 1') || SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+      const headers = sheet.getRange(1,1,1,sheet.getLastColumn()).getValues()[0];
+      const row = (typeof e !== 'undefined' && e && e.range) ? e.range.getRow() : sheet.getLastRow();
+      let col = headers.indexOf('ScriptError');
+      if (col === -1) {
+        col = sheet.getLastColumn();
+        sheet.getRange(1, col+1).setValue('ScriptError');
+      }
+      sheet.getRange(row, col+1).setValue(String(err));
+    } catch(e2){
+      console.error('Error writing script error: ' + e2);
+    }
+    console.error(err);
+  }
+}
+
+function fillTemplateNoPdf(templateId, folder, data, copyName) {
+  // copy template
+  const copiedFile = DriveApp.getFileById(templateId).makeCopy(copyName, folder);
+  const copiedId = copiedFile.getId();
+
+  // replace placeholders
+  const doc = DocumentApp.openById(copiedId);
+  const body = doc.getBody();
+  Object.keys(data).forEach(key => {
+    const placeholder = columnMappings[key] || key;
+    const tag = '{{' + placeholder + '}}';
+    const value = (data[key] == null) ? '' : String(data[key]);
+    body.replaceText(escapeForReplace(tag), escapeForReplace(value));
+  });
+  doc.saveAndClose();
+
+  return {
+    docId: copiedId,
+    docUrl: 'https://docs.google.com/document/d/' + copiedId + '/edit'
+  };
+}
+
+function escapeForReplace(str){
+  return str.replace(/\\/g,'\\\\').replace(/\$/g,'\\$');
+}
+
+// Test helper to simulate a form submit (run from editor if needed)
+function testOnFormSubmit(){
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Form Responses 1') || ss.getActiveSheet();
+  onFormSubmit({ range: sheet.getRange(sheet.getLastRow(),1) });
+}
